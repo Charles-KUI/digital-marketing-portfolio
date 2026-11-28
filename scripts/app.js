@@ -901,6 +901,7 @@
                 id="uow-optical-loupe"
                 style="background-image: url('${proj.blueprint.image}');"
               ></div>
+              <span class="loupe-touch-badge">${state.lang === "tc" ? "點擊放大 ↗" : "Tap to Zoom ↗"}</span>
             </div>
           </div>
         </section>
@@ -1145,6 +1146,8 @@
     let maxScroll = 0;
     let isDown = false;
     let startX = 0;
+    let lastClientX = 0;
+    let velocity = 0;
     let startTarget = 0;
     let dragged = false;
     let rafId = null;
@@ -1164,20 +1167,29 @@
     const onPointerDown = (e) => {
       isDown = true;
       dragged = false;
+      velocity = 0;
       startX = e.clientX;
+      lastClientX = e.clientX;
       startTarget = targetX;
       mask.classList.add("is-grabbing");
+      mask.setPointerCapture?.(e.pointerId);
     };
 
     const onPointerMove = (e) => {
       if (!isDown) return;
       const dx = e.clientX - startX;
+      velocity = lastClientX - e.clientX;
+      lastClientX = e.clientX;
       if (Math.abs(dx) > 6) dragged = true;
       computeMax();
       targetX = Math.max(0, Math.min(maxScroll, startTarget - dx * 1.35));
     };
 
     const onPointerUp = () => {
+      if (isDown && Math.abs(velocity) > 2) {
+        computeMax();
+        targetX = Math.max(0, Math.min(maxScroll, targetX + velocity * 10));
+      }
       isDown = false;
       mask.classList.remove("is-grabbing");
     };
@@ -1567,10 +1579,39 @@
       targetZoom = Math.max(3.1, Math.min(7.8, targetZoom + e.deltaY * 0.003));
     };
 
+    // Two-finger pinch-to-zoom for mobile touchscreens
+    let pinchStartDist = 0;
+    let pinchStartZoom = 5.2;
+    const onTouchStart = (e) => {
+      if (e.touches.length === 2) {
+        isDragging = false;
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        pinchStartDist = Math.hypot(dx, dy);
+        pinchStartZoom = targetZoom;
+      }
+    };
+    const onTouchMove = (e) => {
+      if (e.touches.length === 2 && pinchStartDist > 0) {
+        e.preventDefault();
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const dist = Math.hypot(dx, dy);
+        const scale = pinchStartDist / Math.max(10, dist);
+        targetZoom = Math.max(3.1, Math.min(7.8, pinchStartZoom * scale));
+      }
+    };
+    const onTouchEnd = () => {
+      pinchStartDist = 0;
+    };
+
     canvas.addEventListener("pointerdown", onDown);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     canvas.addEventListener("wheel", onWheel, { passive: false });
+    canvas.addEventListener("touchstart", onTouchStart, { passive: true });
+    canvas.addEventListener("touchmove", onTouchMove, { passive: false });
+    canvas.addEventListener("touchend", onTouchEnd);
     window.addEventListener("resize", resize);
 
     rebuildScene();
@@ -1608,6 +1649,9 @@
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         canvas.removeEventListener("wheel", onWheel);
+        canvas.removeEventListener("touchstart", onTouchStart);
+        canvas.removeEventListener("touchmove", onTouchMove);
+        canvas.removeEventListener("touchend", onTouchEnd);
         window.removeEventListener("resize", resize);
         clearGroup();
         renderer.dispose();
@@ -1761,7 +1805,7 @@
       });
 
       card.addEventListener("pointermove", (e) => {
-        if (idx !== state.activePortrait) return;
+        if (e.pointerType === "touch" || idx !== state.activePortrait) return;
         const rect = card.getBoundingClientRect();
         const px = (e.clientX - rect.left) / rect.width;
         const py = (e.clientY - rect.top) / rect.height;
@@ -1778,6 +1822,30 @@
         if (idx === state.activePortrait) card.style.transform = "";
       });
     });
+
+    // Touch swipe on 3-portrait stack
+    const selfieStage = document.getElementById("selfie-3d-stage");
+    if (selfieStage) {
+      let sx = 0;
+      selfieStage.addEventListener(
+        "touchstart",
+        (e) => {
+          sx = e.touches[0].clientX;
+        },
+        { passive: true }
+      );
+      selfieStage.addEventListener(
+        "touchend",
+        (e) => {
+          const dx = e.changedTouches[0].clientX - sx;
+          if (Math.abs(dx) > 40) {
+            const next = (state.activePortrait + (dx < 0 ? 1 : -1) + total) % total;
+            selectPortrait(next);
+          }
+        },
+        { passive: true }
+      );
+    }
   }
 
   // =========================================================================
@@ -2070,6 +2138,30 @@
         closeLightbox();
       }
     });
+
+    // Touch swipe navigation inside fullscreen Lightbox
+    const lbModal = document.getElementById("lightbox-modal");
+    if (lbModal) {
+      let lbStartX = 0;
+      lbModal.addEventListener(
+        "touchstart",
+        (e) => {
+          lbStartX = e.touches[0].clientX;
+        },
+        { passive: true }
+      );
+      lbModal.addEventListener(
+        "touchend",
+        (e) => {
+          if (!state.lightbox.open) return;
+          const dx = e.changedTouches[0].clientX - lbStartX;
+          if (Math.abs(dx) > 42) {
+            stepLightbox(dx < 0 ? 1 : -1);
+          }
+        },
+        { passive: true }
+      );
+    }
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
